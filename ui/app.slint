@@ -42,6 +42,9 @@ export struct TrackRow {
     title: string,
     artist: string,
     duration: string,
+    video: bool,
+    cover: image,
+    has-cover: bool,
 }
 
 export struct TrackOption {
@@ -109,6 +112,69 @@ export struct SessionRow {
 }
 
 // "3:07", or "1:02:44" for long files.
+// Help with right-to-left titles, done in Rust (titles.rs).
+export global Titles {
+    pure callback has-rtl(string) -> bool;
+    pure callback letters(string) -> int;
+    // The first n letters and an ellipsis.
+    pure callback cut(string, int) -> string;
+}
+
+// One line of text that always keeps its beginning. Slint drops whatever is
+// past the right edge, but a right-to-left title starts there and runs out on
+// the left, so those are shortened here until they fit.
+component TitleText inherits Rectangle {
+    in property <string> text;
+    in property <color> tint;
+    in property <length> font-size;
+    in property <int> font-weight: 400;
+    in property <length> letter-spacing;
+    in property <TextHorizontalAlignment> horizontal-alignment: left;
+    property <bool> too-long: full.preferred-width > root.width && Titles.has-rtl(root.text);
+    // A first guess from the average letter, corrected once by measuring it.
+    property <int> guess: !too-long ? 0 : Math.floor(Titles.letters(root.text) * (root.width / full.preferred-width));
+    property <int> fitting: guess <= 1 || try.preferred-width <= root.width ? guess : Math.floor(guess * (root.width / try.preferred-width)) - 1;
+    property <string> shown: too-long ? Titles.cut(text, fitting) : text;
+    height: full.preferred-height;
+    preferred-width: full.preferred-width;
+    min-width: 0px;
+    horizontal-stretch: 0;
+    clip: true;
+    full := Text {
+        visible: false;
+        text: root.text;
+        font-size: root.font-size;
+        font-weight: root.font-weight;
+        letter-spacing: root.letter-spacing;
+    }
+    // Placed by hand, so their width plays no part in the layout.
+    try := Text {
+        x: 0;
+        y: 0;
+        visible: false;
+        text: root.too-long ? Titles.cut(root.text, root.guess) : "";
+        font-size: root.font-size;
+        font-weight: root.font-weight;
+        letter-spacing: root.letter-spacing;
+    }
+    Text {
+        x: 0;
+        y: 0;
+        width: 100%;
+        // Reads the text first on purpose: working it out measures text, which
+        // Slint can't do (it panics) once it has started drawing this one.
+        height: root.shown == "" ? 0px : root.height;
+        text: root.shown;
+        color: root.tint;
+        font-size: root.font-size;
+        font-weight: root.font-weight;
+        letter-spacing: root.letter-spacing;
+        horizontal-alignment: root.horizontal-alignment;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
 global Fmt {
     public pure function two(n: int) -> string {
         return n < 10 ? "0" + n : "" + n;
@@ -220,11 +286,12 @@ component QueueRow inherits Rectangle {
             clicked => { root.clicked(); }
         }
         HorizontalLayout {
-            padding-left: 10px;
-            padding-right: 12px;
+            padding-left: 8px;
+            // Room for the scrollbar.
+            padding-right: 16px;
             spacing: 10px;
             Rectangle {
-                width: 22px;
+                width: 20px;
                 if root.current: Icon {
                     icon: Icons.speaker;
                     tint: Theme.accent;
@@ -237,6 +304,28 @@ component QueueRow inherits Rectangle {
                     font-size: 11.5px;
                 }
             }
+            // The cover. Its corners are rounded in the picture itself.
+            Rectangle {
+                width: 38px;
+                height: 38px;
+                y: (parent.height - self.height) / 2;
+                if root.track.has-cover: Image {
+                    width: 100%;
+                    height: 100%;
+                    source: root.track.cover;
+                    image-fit: cover;
+                }
+                if !root.track.has-cover: Rectangle {
+                    border-radius: 7px;
+                    background: Theme.faint;
+                    Icon {
+                        icon: root.track.video ? Icons.film : Icons.note;
+                        tint: Theme.muted;
+                        width: 17px;
+                        height: 17px;
+                    }
+                }
+            }
             // Clipped so long right-to-left titles can't spill outside the row.
             // Zero preferred width: the column's size comes from the row, not the title.
             Rectangle {
@@ -247,38 +336,43 @@ component QueueRow inherits Rectangle {
                 VerticalLayout {
                     alignment: center;
                     spacing: 1px;
-                    Text {
+                    TitleText {
                         text: root.track.title;
-                        color: Theme.fg;
+                        tint: Theme.fg;
                         font-size: 13.5px;
                         font-weight: root.current ? 600 : 500;
                         horizontal-alignment: left;
-                        overflow: elide;
                     }
-                    if root.track.artist != "": Text {
+                    if root.track.artist != "": TitleText {
                         text: root.track.artist;
-                        color: Theme.muted;
+                        tint: Theme.muted;
                         font-size: 12px;
                         horizontal-alignment: left;
-                        overflow: elide;
                     }
                 }
             }
-            Text {
-                text: root.track.duration;
-                color: Theme.muted;
-                font-size: 11.5px;
-                width: 44px;
-                vertical-alignment: center;
-                horizontal-alignment: right;
-            }
-            trash-btn := IconButton {
-                icon: Icons.trash;
-                tint: Theme.danger.with-alpha(root.hot ? 0.85 : 0);
-                size: 26px;
-                icon-size: 14px;
-                y: (parent.height - self.height) / 2;
-                clicked => { root.action("trash"); }
+            // The length, or the trash while the pointer is on the row.
+            Rectangle {
+                width: root.track.duration == "" && !root.hot ? 0px : 40px;
+                Text {
+                    x: 0;
+                    width: 100%;
+                    visible: !root.hot;
+                    text: root.track.duration;
+                    color: Theme.muted;
+                    font-size: 11.5px;
+                    vertical-alignment: center;
+                    horizontal-alignment: right;
+                }
+                trash-btn := IconButton {
+                    icon: Icons.trash;
+                    tint: Theme.danger.with-alpha(root.hot ? 0.85 : 0);
+                    size: 26px;
+                    icon-size: 14px;
+                    x: parent.width - self.width;
+                    y: (parent.height - self.height) / 2;
+                    clicked => { root.action("trash"); }
+                }
             }
         }
     }
@@ -445,20 +539,18 @@ component SongRow inherits Rectangle {
                 VerticalLayout {
                     alignment: center;
                     spacing: 1px;
-                    Text {
+                    TitleText {
                         text: root.song.title;
-                        color: Theme.fg;
+                        tint: Theme.fg;
                         font-size: 13.5px;
                         font-weight: root.song.current ? 600 : 500;
                         horizontal-alignment: left;
-                        overflow: elide;
                     }
-                    if root.song.artist != "": Text {
+                    if root.song.artist != "": TitleText {
                         text: root.song.artist;
-                        color: Theme.muted;
+                        tint: Theme.muted;
                         font-size: 12px;
                         horizontal-alignment: left;
-                        overflow: elide;
                     }
                 }
             }
@@ -467,14 +559,12 @@ component SongRow inherits Rectangle {
                 preferred-width: 0px;
                 min-width: 0px;
                 horizontal-stretch: 2;
-                Text {
+                TitleText {
                     width: 100%;
                     text: root.song.album;
-                    color: Theme.muted;
+                    tint: Theme.muted;
                     font-size: 12.5px;
                     horizontal-alignment: left;
-                    vertical-alignment: center;
-                    overflow: elide;
                 }
             }
             Text {
@@ -545,26 +635,24 @@ component AlbumTile inherits VerticalLayout {
     Rectangle {
         height: 18px;
         clip: true;
-        Text {
+        TitleText {
             width: 100%;
             text: root.album.name;
-            color: Theme.fg;
+            tint: Theme.fg;
             font-size: 13px;
             font-weight: 600;
             horizontal-alignment: left;
-            overflow: elide;
         }
     }
     Rectangle {
         height: 16px;
         clip: true;
-        Text {
+        TitleText {
             width: 100%;
             text: root.album.artist;
-            color: Theme.muted;
+            tint: Theme.muted;
             font-size: 12px;
             horizontal-alignment: left;
-            overflow: elide;
         }
     }
 }
@@ -1798,15 +1886,14 @@ export component AppWindow inherits Window {
                                     Rectangle {
                                         height: 38px;
                                         clip: true;
-                                        Text {
+                                        TitleText {
                                             width: 100%;
                                             text: root.view-title;
-                                            color: Theme.fg;
+                                            tint: Theme.fg;
                                             font-size: 28px;
                                             font-weight: 700;
                                             letter-spacing: -0.3px;
                                             horizontal-alignment: left;
-                                            overflow: elide;
                                         }
                                     }
                                     HorizontalLayout {
@@ -1976,15 +2063,13 @@ export component AppWindow inherits Window {
                                             preferred-width: 0px;
                                             min-width: 0px;
                                             horizontal-stretch: 1;
-                                            Text {
+                                            TitleText {
                                                 width: 100%;
                                                 text: a.name;
-                                                color: Theme.fg;
+                                                tint: Theme.fg;
                                                 font-size: 14px;
                                                 font-weight: 500;
                                                 horizontal-alignment: left;
-                                                vertical-alignment: center;
-                                                overflow: elide;
                                             }
                                         }
                                         Text {
@@ -2046,20 +2131,18 @@ export component AppWindow inherits Window {
                                     VerticalLayout {
                                         alignment: center;
                                         spacing: 1px;
-                                        Text {
+                                        TitleText {
                                             text: root.track-title;
-                                            color: Theme.fg;
+                                            tint: Theme.fg;
                                             font-size: 13.5px;
                                             font-weight: 600;
                                             horizontal-alignment: left;
-                                            overflow: elide;
                                         }
-                                        Text {
+                                        TitleText {
                                             text: root.track-artist;
-                                            color: Theme.muted;
+                                            tint: Theme.muted;
                                             font-size: 12px;
                                             horizontal-alignment: left;
-                                            overflow: elide;
                                         }
                                     }
                                     TouchArea {
@@ -2282,27 +2365,25 @@ export component AppWindow inherits Window {
                                 Rectangle {
                                     height: 32px;
                                     clip: true;
-                                    Text {
+                                    TitleText {
                                     width: 100%;
                                     text: root.track-title;
-                                    color: Theme.fg;
+                                    tint: Theme.fg;
                                     font-size: 22px;
                                     font-weight: 700;
                                     letter-spacing: -0.2px;
                                     horizontal-alignment: center;
-                                    overflow: elide;
                                     }
                                 }
                                 Rectangle {
                                     height: 22px;
                                     clip: true;
-                                    Text {
+                                    TitleText {
                                     width: 100%;
                                     text: root.track-album == "" ? root.track-artist : root.track-artist == "" ? root.track-album : root.track-artist + "  ·  " + root.track-album;
-                                    color: Theme.muted;
+                                    tint: Theme.muted;
                                     font-size: 14.5px;
                                     horizontal-alignment: center;
-                                    overflow: elide;
                                     }
                                 }
 
@@ -2610,28 +2691,24 @@ export component AppWindow inherits Window {
                         Rectangle {
                             height: 20px;
                             clip: true;
-                            Text {
+                            TitleText {
                                 width: 100%;
                                 text: root.has-track ? root.track-title : "Code session is empty";
-                                color: Theme.fg;
+                                tint: Theme.fg;
                                 font-size: 14px;
                                 font-weight: 600;
                                 horizontal-alignment: left;
-                                vertical-alignment: center;
-                                overflow: elide;
                             }
                         }
                         Rectangle {
                             height: 17px;
                             clip: true;
-                            Text {
+                            TitleText {
                                 width: 100%;
                                 text: root.has-track ? root.track-artist : "Choose some music to code to";
-                                color: Theme.muted;
+                                tint: Theme.muted;
                                 font-size: 12px;
                                 horizontal-alignment: left;
-                                vertical-alignment: center;
-                                overflow: elide;
                             }
                         }
                     }
@@ -2792,16 +2869,15 @@ export component AppWindow inherits Window {
                         minimize => { root.minimized = true; }
                         zoom => { root.maximized = !root.maximized; }
                     }
-                    Text {
+                    TitleText {
                         x: root.mini ? 12px : 200px;
                         y: root.mini ? 10px : 15px;
                         width: parent.width - (root.mini ? 52px : 400px);
                         text: root.track-title;
-                        color: #ffffff;
+                        tint: #ffffff;
                         font-size: root.mini ? 12px : 13.5px;
                         font-weight: 600;
                         horizontal-alignment: root.mini ? left : center;
-                        overflow: elide;
                     }
                     if root.mini: IconButton {
                         x: parent.width - 36px;
@@ -3069,7 +3145,7 @@ export component AppWindow inherits Window {
                 }
 
                 // The floating controls.
-                if !root.mini: Rectangle {
+                if !root.mini: hud-bar := Rectangle {
                     width: Math.min(parent.width - 48px, 780px);
                     height: 98px;
                     x: (parent.width - self.width) / 2;
@@ -3134,22 +3210,26 @@ export component AppWindow inherits Window {
                                 min-width: 44px;
                             }
                         }
-                        HorizontalLayout {
+                        hud-buttons := HorizontalLayout {
+                            // 138px: previous, play and next with their gaps.
+                            property <length> side: (hud-bar.width - 36px - 138px - 12px) / 2;
                             spacing: 6px;
-                            // Volume
+                            // Sound and playback on the left. Both sides are equally wide,
+                            // so play sits exactly in the middle of the bar.
                             HorizontalLayout {
-                                spacing: 8px;
-                                width: 150px;
+                                width: hud-buttons.side;
+                                spacing: 4px;
+                                alignment: start;
                                 IconButton {
                                     icon: root.muted || root.volume == 0 ? Icons.volume-muted : Icons.volume-high;
                                     label: root.muted || root.volume == 0 ? "Unmute" : "Mute";
-                                    tint: #ffffff.with-alpha(0.8);
-                                    size: 26px;
-                                    icon-size: 16px;
+                                    tint: #ffffff;
+                                    size: 32px;
                                     y: (parent.height - self.height) / 2;
                                     clicked => { root.toggle-mute(); }
                                 }
                                 NSlider {
+                                    width: 100px;
                                     y: (parent.height - self.height) / 2;
                                     rest-thickness: 4px;
                                     fill-color: #ffffff;
@@ -3158,8 +3238,44 @@ export component AppWindow inherits Window {
                                     moved(v) => { root.set-volume(v * root.volume-max); }
                                     released(v) => { root.set-volume(v * root.volume-max); }
                                 }
+                                Rectangle { width: 8px; }
+                                Rectangle {
+                                    width: 44px;
+                                    height: 24px;
+                                    y: (parent.height - self.height) / 2;
+                                    border-radius: 12px;
+                                    background: root.speed != 1 ? Theme.accent : #ffffff.with-alpha(hud-speed-ta.has-hover ? 0.2 : 0.12);
+                                    Text {
+                                        text: Math.round(root.speed * 100) / 100 + "×";
+                                        color: #ffffff;
+                                        font-size: 11px;
+                                        font-weight: 600;
+                                    }
+                                    hud-speed-ta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { hud-speed-menu.show(); }
+                                    }
+                                    hud-speed-menu := PopupWindow {
+                                        x: -53px;
+                                        y: -self.height - 18px;
+                                        width: 150px;
+                                        height: 38px + root.speed-options.length * 33px;
+                                        TrackMenu {
+                                            heading: "SPEED";
+                                            options: root.speed-options;
+                                            pick(id) => { root.set-speed(id); }
+                                        }
+                                    }
+                                }
+                                IconButton {
+                                    icon: Icons.loop;
+                                    tint: root.ab-a >= 0 ? Theme.accent : #ffffff;
+                                    badge: root.ab-a < 0 ? "" : root.ab-b < 0 ? "A" : "B";
+                                    size: 32px;
+                                    y: (parent.height - self.height) / 2;
+                                    clicked => { root.ab-loop(); }
+                                }
                             }
-                            Rectangle { }
                             IconButton {
                                 icon: Icons.prev;
                                 solid: true;
@@ -3196,48 +3312,10 @@ export component AppWindow inherits Window {
                                 y: (parent.height - self.height) / 2;
                                 clicked => { root.next(); }
                             }
-                            Rectangle { }
                             HorizontalLayout {
-                                width: 300px;
+                                width: hud-buttons.side;
                                 spacing: 2px;
                                 alignment: end;
-                                Rectangle {
-                                    width: 44px;
-                                    height: 24px;
-                                    y: (parent.height - self.height) / 2;
-                                    border-radius: 12px;
-                                    background: root.speed != 1 ? Theme.accent : #ffffff.with-alpha(hud-speed-ta.has-hover ? 0.2 : 0.12);
-                                    Text {
-                                        text: Math.round(root.speed * 100) / 100 + "×";
-                                        color: #ffffff;
-                                        font-size: 11px;
-                                        font-weight: 600;
-                                    }
-                                    hud-speed-ta := TouchArea {
-                                        mouse-cursor: pointer;
-                                        clicked => { hud-speed-menu.show(); }
-                                    }
-                                    hud-speed-menu := PopupWindow {
-                                        x: -50px;
-                                        y: -self.height - 18px;
-                                        width: 150px;
-                                        height: 38px + root.speed-options.length * 33px;
-                                        TrackMenu {
-                                            heading: "SPEED";
-                                            options: root.speed-options;
-                                            pick(id) => { root.set-speed(id); }
-                                        }
-                                    }
-                                }
-                                Rectangle { width: 4px; }
-                                IconButton {
-                                    icon: Icons.loop;
-                                    tint: root.ab-a >= 0 ? Theme.accent : #ffffff;
-                                    badge: root.ab-a < 0 ? "" : root.ab-b < 0 ? "A" : "B";
-                                    size: 32px;
-                                    y: (parent.height - self.height) / 2;
-                                    clicked => { root.ab-loop(); }
-                                }
                                 IconButton {
                                     icon: Icons.bookmark;
                                     tint: root.show-notes ? Theme.accent : #ffffff;
@@ -3291,6 +3369,15 @@ export component AppWindow inherits Window {
                                         }
                                     }
                                 }
+                                // Tracks on one side, the window on the other.
+                                Rectangle {
+                                    width: 13px;
+                                    Rectangle {
+                                        width: 1px;
+                                        height: 16px;
+                                        background: #ffffff.with-alpha(0.16);
+                                    }
+                                }
                                 IconButton {
                                     icon: Icons.list;
                                     active: root.show-video-queue;
@@ -3306,7 +3393,6 @@ export component AppWindow inherits Window {
                                     icon: Icons.shrink;
                                     tint: #ffffff;
                                     size: 32px;
-                                    icon-size: 16px;
                                     y: (parent.height - self.height) / 2;
                                     clicked => { root.toggle-mini(); }
                                 }
