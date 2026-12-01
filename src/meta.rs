@@ -161,16 +161,21 @@ pub fn save_thumbnail(track: &Path, out: &Path, size: u32) -> Option<()> {
     thumb.save(out).ok()
 }
 
-/// A link's thumbnail, fetched with yt-dlp into the cache.
-fn link_thumbnail(path: &Path) -> Option<DynamicImage> {
+/// Where a link's thumbnail is kept once it has been downloaded.
+pub fn link_thumbnail_file(path: &Path) -> PathBuf {
     let (url, _) = crate::library::link_target(path);
     let mut h = std::collections::hash_map::DefaultHasher::new();
     url.hash(&mut h);
-    let dir = cover_cache_dir().join("links");
-    let base = dir.join(format!("{:016x}", h.finish()));
-    let jpg = base.with_extension("jpg");
+    cover_cache_dir().join("links").join(format!("{:016x}.jpg", h.finish()))
+}
+
+/// A link's thumbnail, fetched with yt-dlp into the cache.
+fn link_thumbnail(path: &Path) -> Option<DynamicImage> {
+    let (url, _) = crate::library::link_target(path);
+    let jpg = link_thumbnail_file(path);
+    let base = jpg.with_extension("");
     if !jpg.exists() {
-        std::fs::create_dir_all(&dir).ok()?;
+        std::fs::create_dir_all(jpg.parent()?).ok()?;
         let status = crate::subtitles::hidden(&mut std::process::Command::new("yt-dlp"))
             .args(["--skip-download", "--no-playlist", "--write-thumbnail", "--convert-thumbnails", "jpg", "-q", "-o"])
             .arg(&base)
@@ -186,7 +191,7 @@ fn link_thumbnail(path: &Path) -> Option<DynamicImage> {
     image::open(jpg).ok()
 }
 
-fn embedded_cover(path: &Path) -> Option<DynamicImage> {
+pub fn embedded_cover(path: &Path) -> Option<DynamicImage> {
     let file = Probe::open(path).ok()?.read().ok()?;
     let tag = file.primary_tag().or_else(|| file.first_tag())?;
     let pic = tag
@@ -197,7 +202,7 @@ fn embedded_cover(path: &Path) -> Option<DynamicImage> {
     image::load_from_memory(pic.data()).ok()
 }
 
-fn folder_cover(path: &Path) -> Option<DynamicImage> {
+pub fn folder_cover(path: &Path) -> Option<DynamicImage> {
     let dir = path.parent()?;
     let names = ["cover", "folder", "front", "album", "artwork"];
     let exts = ["jpg", "jpeg", "png", "webp"];
@@ -289,7 +294,7 @@ fn pack(r: f32, g: f32, b: f32) -> u32 {
     ((r as u32).min(255) << 16) | ((g as u32).min(255) << 8) | (b as u32).min(255)
 }
 
-fn to_buffer(img: &RgbaImage) -> SharedPixelBuffer<Rgba8Pixel> {
+pub fn to_buffer(img: &RgbaImage) -> SharedPixelBuffer<Rgba8Pixel> {
     SharedPixelBuffer::clone_from_slice(img.as_raw(), img.width(), img.height())
 }
 

@@ -119,7 +119,7 @@ mod compatibility_tests {
 }
 
 impl Mpv {
-    pub fn new() -> anyhow::Result<Self> {
+    fn create() -> anyhow::Result<Self> {
         crate::libmpv::load()?;
         // mpv refuses to start unless numbers are formatted the C way.
         unsafe { setlocale(LC_NUMERIC, c"C".as_ptr()) };
@@ -127,7 +127,22 @@ impl Mpv {
         if ctx.is_null() {
             anyhow::bail!("mpv_create failed");
         }
-        let mpv = Mpv { ctx };
+        Ok(Mpv { ctx })
+    }
+
+    /// A bare player for background work, with nothing but these options.
+    pub fn headless(options: &[(&str, &str)]) -> anyhow::Result<Self> {
+        let mpv = Self::create()?;
+        for (k, v) in options {
+            mpv.set_option(k, v)?;
+        }
+        check(unsafe { mpv_initialize(mpv.ctx) }, "initialize")?;
+        Ok(mpv)
+    }
+
+    pub fn new() -> anyhow::Result<Self> {
+        let mpv = Self::create()?;
+        let ctx = mpv.ctx;
         let font = crate::subtitles::asset("runtime/fonts/Vazirmatn.ttf");
         if let Some(dir) = font.parent().filter(|_| font.is_file()) {
             // Persian subtitles and the live translation overlay both use Vazirmatn.

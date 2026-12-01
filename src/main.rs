@@ -17,6 +17,9 @@ mod mpris;
 mod shape;
 mod store;
 mod system;
+mod frames;
+mod thumbs;
+mod titles;
 mod tools;
 mod video;
 mod subtitles;
@@ -214,11 +217,13 @@ impl Item {
                 title: t.title.clone().into(),
                 artist: t.artist.clone().into(),
                 duration: if t.duration > 0.0 { fmt_time(t.duration).into() } else { SharedString::new() },
+                video: library::is_video(&self.path),
+                ..Default::default()
             },
             None => TrackRow {
                 title: file_stem(&self.path).into(),
-                artist: SharedString::new(),
-                duration: SharedString::new(),
+                video: library::is_video(&self.path),
+                ..Default::default()
             },
         }
     }
@@ -280,7 +285,9 @@ struct Player {
     /// The order before shuffling, so turning shuffle off restores it.
     unshuffled: Option<Vec<PathBuf>>,
     index: Option<usize>,
-    model: Rc<VecModel<TrackRow>>,
+    model: Rc<thumbs::QueueModel>,
+    /// Small covers for the queue, loaded as rows come into view.
+    thumbs: Rc<thumbs::Thumbs>,
     volume: f64,
     muted: bool,
     last_audible_volume: f64,
@@ -622,7 +629,9 @@ impl Player {
     }
 
     fn rebuild_model(&mut self) {
-        self.model = Rc::new(VecModel::from(self.items.iter().map(Item::row).collect::<Vec<_>>()));
+        let rows = self.items.iter().map(Item::row).collect();
+        let paths = self.items.iter().map(|it| it.path.clone()).collect();
+        self.model = Rc::new(thumbs::QueueModel::new(rows, paths, self.thumbs.clone()));
         let ui = self.ui();
         ui.set_queue(ModelRc::from(self.model.clone()));
         ui.set_current_index(self.index.map(|i| i as i32).unwrap_or(-1));
@@ -783,9 +792,21 @@ impl Player {
         });
     }
 
+    fn thumb_ready(&mut self, path: PathBuf, pixels: Option<thumbs::Pixels>) {
+        let found = pixels.is_some();
+        self.thumbs.insert(path.clone(), pixels);
+        if found {
+            self.model.cover_changed(&path);
+        }
+    }
+
     fn apply_art(&mut self, generation: u64, art: Art) {
         if generation != self.art_gen {
             return;
+        }
+        if let (false, Some(path)) = (art.generated, self.current_path.as_ref().filter(|p| library::is_link(p))) {
+            self.thumbs.forget(path);
+            self.model.cover_changed(path);
         }
         if self.cover_file != art.file {
             self.cover_file = art.file.clone();
@@ -2217,6 +2238,13 @@ fn run() -> anyhow::Result<()> {
         })
     };
 
+    titles::connect(&ui);
+    let queue_thumbs = Rc::new(thumbs::Thumbs::new(|path, pixels| {
+        slint::invoke_from_event_loop(move || {
+            with(|p| p.thumb_ready(path, pixels));
+        })
+        .is_ok()
+    }));
     PLAYER.with(|p| {
         *p.borrow_mut() = Some(Player {
             ui: ui.as_weak(),
@@ -2226,7 +2254,8 @@ fn run() -> anyhow::Result<()> {
             items: Vec::new(),
             unshuffled: None,
             index: None,
-            model: Rc::new(VecModel::default()),
+            model: Rc::new(thumbs::QueueModel::new(Vec::new(), Vec::new(), queue_thumbs.clone())),
+            thumbs: queue_thumbs,
             volume: 80.0,
             muted,
             last_audible_volume: 80.0,
